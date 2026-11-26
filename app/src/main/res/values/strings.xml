@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Triple-Click Reader</string>
-    <string name="service_description">Reads on-screen text aloud and auto-scrolls in any app when you triple-tap.</string>
+    <string name="service_description">Reads on-screen text aloud and auto-scrolls in any app via triple-tap or the floating Read/Stop button.</string>
 </resources>

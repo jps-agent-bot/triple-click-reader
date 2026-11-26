@@ -2,15 +2,25 @@ package com.beginner.tripleclickreader
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
+import android.content.SharedPreferences
+import android.graphics.Color
 import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.TextView
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
 
 class TripleClickReaderService : AccessibilityService(), TextToSpeech.OnInitListener {
 
@@ -25,6 +35,17 @@ class TripleClickReaderService : AccessibilityService(), TextToSpeech.OnInitList
     private var currentIndex = 0
     private val recentlySpoken = LinkedHashSet<String>()
 
+    private var windowManager: WindowManager? = null
+    private var floatingButton: TextView? = null
+    private var overlayParams: WindowManager.LayoutParams? = null
+    private var prefs: SharedPreferences? = null
+
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == MainActivity.KEY_SHOW_FLOATING) {
+            handler.post { syncFloatingButtonVisibility() }
+        }
+    }
+
     companion object {
         private const val TRIPLE_TAP_WINDOW_MS = 750L
         private const val SCROLL_SETTLE_DELAY_MS = 700L
@@ -34,12 +55,15 @@ class TripleClickReaderService : AccessibilityService(), TextToSpeech.OnInitList
     override fun onServiceConnected() {
         super.onServiceConnected()
         tts = TextToSpeech(this, this)
+        prefs = getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs?.registerOnSharedPreferenceChangeListener(prefListener)
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        syncFloatingButtonVisibility()
     }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             tts?.language = Locale.getDefault()
-            tts?.setSpeechRate(1.0f)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
 
@@ -76,11 +100,7 @@ class TripleClickReaderService : AccessibilityService(), TextToSpeech.OnInitList
             }
             if (tapTimestamps.size >= 3) {
                 tapTimestamps.clear()
-                if (isReading) {
-                    stopReading()
-                } else {
-                    startReadingCurrentScreen()
-                }
+                toggleReading()
             }
         }
     }
@@ -91,8 +111,18 @@ class TripleClickReaderService : AccessibilityService(), TextToSpeech.OnInitList
 
     override fun onDestroy() {
         stopReading()
+        removeFloatingButton()
+        prefs?.unregisterOnSharedPreferenceChangeListener(prefListener)
         tts?.shutdown()
         super.onDestroy()
+    }
+
+    private fun toggleReading() {
+        if (isReading) {
+            stopReading()
+        } else {
+            startReadingCurrentScreen()
+        }
     }
 
     // 2. Collect visible text from the active app and start speaking
@@ -103,6 +133,7 @@ class TripleClickReaderService : AccessibilityService(), TextToSpeech.OnInitList
         if (chunks.isEmpty()) return
 
         isReading = true
+        updateFloatingButtonAppearance()
         currentQueue = chunks
         currentIndex = 0
         speakCurrentChunk()
@@ -112,6 +143,10 @@ class TripleClickReaderService : AccessibilityService(), TextToSpeech.OnInitList
         if (!isReading || currentIndex >= currentQueue.size) return
         val text = currentQueue[currentIndex]
         rememberSpoken(text)
+
+        val rate = prefs?.getFloat(MainActivity.KEY_SPEECH_RATE, 1.0f)?.coerceIn(0.5f, 2.0f) ?: 1.0f
+        tts?.setSpeechRate(rate)
+
         val utteranceId = UUID.randomUUID().toString()
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
     }
@@ -122,6 +157,7 @@ class TripleClickReaderService : AccessibilityService(), TextToSpeech.OnInitList
         tts?.stop()
         currentQueue = emptyList()
         currentIndex = 0
+        updateFloatingButtonAppearance()
     }
 
     // 3. Auto-scroll down, wait for new text to load, and keep reading
@@ -137,7 +173,6 @@ class TripleClickReaderService : AccessibilityService(), TextToSpeech.OnInitList
             if (!isReading) return@postDelayed
             val nextChunks = extractScreenText().filter { !recentlySpoken.contains(it) }
             if (nextChunks.isEmpty()) {
-                // Reached the end of the scrollable page
                 stopReading()
             } else {
                 currentQueue = nextChunks
@@ -204,5 +239,108 @@ class TripleClickReaderService : AccessibilityService(), TextToSpeech.OnInitList
                 iterator.remove()
             }
         }
+    }
+
+    // 4. Step 2: Draggable floating Read / Stop bubble (uses Accessibility Overlay — no extra permission)
+    private fun syncFloatingButtonVisibility() {
+        val shouldShow = prefs?.getBoolean(MainActivity.KEY_SHOW_FLOATING, true) ?: true
+        if (shouldShow) {
+            showFloatingButton()
+        } else {
+            removeFloatingButton()
+        }
+    }
+
+    private fun showFloatingButton() {
+        if (floatingButton != null) return
+        val wm = windowManager ?: return
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.END
+            x = 24
+            y = 320
+        }
+
+        val btn = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            setPadding(34, 22, 34, 22)
+            elevation = 10f
+        }
+
+        var initialX = 0
+        var initialY = 0
+        var initialTouchX = 0f
+        var initialTouchY = 0f
+
+        btn.setOnTouchListener { v, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = params.x
+                    initialY = params.y
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - initialTouchX).toInt()
+                    val dy = (event.rawY - initialTouchY).toInt()
+                    params.x = (initialX - dx).coerceAtLeast(0)
+                    params.y = (initialY + dy).coerceAtLeast(0)
+                    try {
+                        wm.updateViewLayout(v, params)
+                    } catch (_: Exception) {
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val movedX = abs(event.rawX - initialTouchX)
+                    val movedY = abs(event.rawY - initialTouchY)
+                    if (movedX < 18 && movedY < 18) {
+                        v.performClick()
+                        toggleReading()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        floatingButton = btn
+        overlayParams = params
+        updateFloatingButtonAppearance()
+
+        try {
+            wm.addView(btn, params)
+        } catch (_: Exception) {
+            floatingButton = null
+            overlayParams = null
+        }
+    }
+
+    private fun updateFloatingButtonAppearance() {
+        val btn = floatingButton ?: return
+        val bg = GradientDrawable().apply {
+            cornerRadius = 60f
+            setColor(if (isReading) Color.parseColor("#E11D48") else Color.parseColor("#4F46E5"))
+        }
+        btn.background = bg
+        btn.text = if (isReading) "■ Stop" else "▶ Read"
+    }
+
+    private fun removeFloatingButton() {
+        val btn = floatingButton ?: return
+        try {
+            windowManager?.removeView(btn)
+        } catch (_: Exception) {
+        }
+        floatingButton = null
+        overlayParams = null
     }
 }
