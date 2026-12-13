@@ -28,12 +28,13 @@ jobs:
         run: gradle testDebugUnitTest
 
       - name: Prepare Persistent Signing Keystore
-        if: ${{ secrets.SIGNING_KEYSTORE_B64 != '' }}
         env:
           SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
         run: |
-          echo "$SIGNING_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/reader-keystore.p12"
-          echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/reader-keystore.p12" >> "$GITHUB_ENV"
+          if [ -n "$SIGNING_KEYSTORE_B64" ]; then
+            echo "$SIGNING_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/reader-keystore.p12"
+            echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/reader-keystore.p12" >> "$GITHUB_ENV"
+          fi
 
       - name: Build Signed Release APK
         env:
