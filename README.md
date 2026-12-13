@@ -1,12 +1,12 @@
-# Triple-Click Reader (Android — Step 2)
+# Briefing Reader (Android — Step 3)
 
-What's new in Step 2:
-- **Reading Speed Slider** (`0.5x` – `2.0x`) saved automatically and applied live on the next spoken chunk.
-- **Draggable Floating `▶ Read` / `■ Stop` Button** powered by Android's Accessibility Overlay (no extra "Display over other apps" permission required), with an ON/OFF toggle in the app.
-- **Triple-Tap Trigger** still works alongside the floating button.
+Fast, 1-tap Android reader for Markdown (`.md`), PDF, HTML briefings, plain text, clipboard paste, highlighted text (`Read Aloud`), and clean on-screen reading.
 
-## Update & Build via GitHub Actions
-
-1. Replace the files in your `triple-click-reader` GitHub repository with the extracted contents of `triple-click-reader-android-step2.zip` and push to `main`.
-2. Open the **Actions** tab and download **TripleClickReader-APK-Step2** once the build turns green.
-3. If Android says "App not installed" due to a different debug signature between cloud runs, uninstall Step 1 first and install the new `app-debug.apk`.
+## What's in Step 3
+- **Natural Human Male Studio Voice (`gemini-3.8-flash-lite-tts`)**: Sub-second SSE PCM streaming (`Charon`, `Orus`, `Puck`, `Iapetus`, `Schedar`) with `"store": false` (zero 55-day cloud retention) and automatic fallback to Google's best male device voice (`com.google.android.tts`).
+- **Zero-Extra-Click Inputs**:
+  - **Open with / Share**: Tap any `.md`, `.pdf`, `.html`, or `.txt` file in Google Drive or Files -> starts speaking immediately.
+  - **Highlight -> Read Aloud**: Select text in Codex, Antigravity, Chrome, or Gmail -> tap **Read Aloud** without leaving your screen.
+  - **1-Tap Paste & Read**: One tap reads your clipboard.
+- **Smart Content Cleaner**: Strips markdown syntax, raw URLs, code dumps, menus/navbars, and standalone PDF page numbers while keeping briefing titles and bottom-line verdicts intact.
+- **Live Controls & Lock-Screen Playback**: Instant 0ms Pause/Resume, Skip Back/Next, and 1-tap live Speed (`1x`, `1.25x`, `1.5x`, `1.75x`, `2x`) on the app screen, lock screen, and floating mini-bar.

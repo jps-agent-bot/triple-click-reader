@@ -24,11 +24,26 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK
-        run: gradle assembleDebug
+      - name: Run Unit Tests
+        run: gradle testDebugUnitTest
+
+      - name: Prepare Persistent Signing Keystore
+        if: ${{ secrets.SIGNING_KEYSTORE_B64 != '' }}
+        env:
+          SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+        run: |
+          echo "$SIGNING_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/reader-keystore.p12"
+          echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/reader-keystore.p12" >> "$GITHUB_ENV"
+
+      - name: Build Signed Release APK
+        env:
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: gradle assembleRelease
 
       - name: Upload APK for Download
         uses: actions/upload-artifact@v4
         with:
-          name: TripleClickReader-APK-Step2
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: TripleClickReader-APK-Step3
+          path: app/build/outputs/apk/release/app-release.apk

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Triple-Click Reader</string>
-    <string name="service_description">Reads on-screen text aloud and auto-scrolls in any app via triple-tap or the floating Read/Stop button.</string>
+    <string name="app_name">Briefing Reader</string>
+    <string name="quick_read_label">Read Aloud</string>
+    <string name="service_description">Shows a floating mini-player and optional 1-tap screen reader that skips menus and buttons.</string>
 </resources>
