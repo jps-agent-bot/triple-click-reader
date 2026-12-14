@@ -18,16 +18,29 @@ object ApiKeyStore {
     const val KEY_SPEECH_RATE = "speech_rate"
     const val KEY_SHOW_FLOATING = "show_floating_button"
     const val KEY_VOICE_NAME = "selected_voice_name"
-    private const val KEY_ENC_GEMINI_API = "enc_gemini_api_key_v1"
+    private const val KEY_ENC_AI_API = "enc_gemini_api_key_v1"
     private const val KEYSTORE_ALIAS = "reader_gemini_aes_key_v1"
 
-    val VOICE_OPTIONS: List<Pair<String, String>> = listOf(
-        "Charon" to "Charon (Male - Calm & Clear)",
-        "Orus" to "Orus (Male - Deep & Firm)",
-        "Puck" to "Puck (Male - Natural & Conversational)",
-        "Iapetus" to "Iapetus (Male - Crisp & Smooth)",
-        "Schedar" to "Schedar (Male - Steady Briefing)",
-        "OFFLINE" to "Phone Built-In Voice (Offline Only)"
+    enum class Provider {
+        NONE,
+        OPENAI,
+        GEMINI
+    }
+
+    data class VoicePreset(
+        val id: String,
+        val label: String,
+        val openAiVoice: String,
+        val geminiVoice: String
+    )
+
+    val VOICE_PRESETS: List<VoicePreset> = listOf(
+        VoicePreset("MALE_CALM", "Male 1 - Calm & Clear (Ash / Charon)", "ash", "Charon"),
+        VoicePreset("MALE_DEEP", "Male 2 - Deep & Smooth (Onyx / Orus)", "onyx", "Orus"),
+        VoicePreset("MALE_NATURAL", "Male 3 - Natural Conversational (Echo / Puck)", "echo", "Puck"),
+        VoicePreset("MALE_WARM", "Male 4 - Warm Briefing (Ballad / Iapetus)", "ballad", "Iapetus"),
+        VoicePreset("MALE_STEADY", "Male 5 - Steady Narrator (Fable / Schedar)", "fable", "Schedar"),
+        VoicePreset("OFFLINE", "Phone Built-In Voice (Offline Only)", "", "")
     )
 
     val SPEED_PRESETS = floatArrayOf(1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
@@ -49,11 +62,15 @@ object ApiKeyStore {
         return SPEED_PRESETS.first()
     }
 
-    fun getVoiceName(context: Context): String =
-        prefs(context).getString(KEY_VOICE_NAME, "Charon") ?: "Charon"
+    fun getVoicePreset(context: Context): VoicePreset {
+        val saved = prefs(context).getString(KEY_VOICE_NAME, "MALE_DEEP") ?: "MALE_DEEP"
+        return VOICE_PRESETS.firstOrNull {
+            it.id == saved || it.geminiVoice.equals(saved, ignoreCase = true) || it.openAiVoice.equals(saved, ignoreCase = true)
+        } ?: VOICE_PRESETS[1] // Default to Deep & Smooth Male (Onyx / Orus)
+    }
 
-    fun setVoiceName(context: Context, voice: String) {
-        prefs(context).edit().putString(KEY_VOICE_NAME, voice).apply()
+    fun setVoicePresetId(context: Context, presetId: String) {
+        prefs(context).edit().putString(KEY_VOICE_NAME, presetId).apply()
     }
 
     fun isFloatingEnabled(context: Context): Boolean =
@@ -63,12 +80,23 @@ object ApiKeyStore {
         prefs(context).edit().putBoolean(KEY_SHOW_FLOATING, enabled).apply()
     }
 
+    fun detectProvider(apiKey: String): Provider {
+        val k = apiKey.trim()
+        return when {
+            k.isEmpty() -> Provider.NONE
+            k.startsWith("sk-") -> Provider.OPENAI
+            else -> Provider.GEMINI
+        }
+    }
+
+    fun getActiveProvider(context: Context): Provider = detectProvider(getApiKey(context))
+
     fun hasApiKey(context: Context): Boolean = getApiKey(context).isNotBlank()
 
     fun saveApiKey(context: Context, rawKey: String) {
         val trimmed = rawKey.trim()
         if (trimmed.isEmpty()) {
-            prefs(context).edit().remove(KEY_ENC_GEMINI_API).apply()
+            prefs(context).edit().remove(KEY_ENC_AI_API).apply()
             return
         }
         try {
@@ -77,15 +105,14 @@ object ApiKeyStore {
             val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
             val ctBytes = cipher.doFinal(trimmed.toByteArray(StandardCharsets.UTF_8))
             val ctB64 = Base64.encodeToString(ctBytes, Base64.NO_WRAP)
-            prefs(context).edit().putString(KEY_ENC_GEMINI_API, "$ivB64:$ctB64").apply()
+            prefs(context).edit().putString(KEY_ENC_AI_API, "$ivB64:$ctB64").apply()
         } catch (_: Exception) {
-            // Safe clear on unexpected hardware keystore error
-            prefs(context).edit().remove(KEY_ENC_GEMINI_API).apply()
+            prefs(context).edit().remove(KEY_ENC_AI_API).apply()
         }
     }
 
     fun getApiKey(context: Context): String {
-        val stored = prefs(context).getString(KEY_ENC_GEMINI_API, null) ?: return ""
+        val stored = prefs(context).getString(KEY_ENC_AI_API, null) ?: return ""
         val parts = stored.split(':')
         if (parts.size != 2) return ""
         return try {
@@ -97,8 +124,7 @@ object ApiKeyStore {
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
             String(cipher.doFinal(ct), StandardCharsets.UTF_8).trim()
         } catch (_: Exception) {
-            // Corrupted or restored backup entry: fail closed without crashing
-            prefs(context).edit().remove(KEY_ENC_GEMINI_API).apply()
+            prefs(context).edit().remove(KEY_ENC_AI_API).apply()
             ""
         }
     }

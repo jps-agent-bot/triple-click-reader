@@ -300,20 +300,20 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 0, 0, dp(6))
         }
 
-        val voiceLabels = ApiKeyStore.VOICE_OPTIONS.map { it.second }
+        val voiceLabels = ApiKeyStore.VOICE_PRESETS.map { it.label }
         val voiceSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@MainActivity,
                 android.R.layout.simple_spinner_dropdown_item,
                 voiceLabels
             )
-            val savedVoice = ApiKeyStore.getVoiceName(this@MainActivity)
-            val idx = ApiKeyStore.VOICE_OPTIONS.indexOfFirst { it.first == savedVoice }.coerceAtLeast(0)
+            val savedPreset = ApiKeyStore.getVoicePreset(this@MainActivity)
+            val idx = ApiKeyStore.VOICE_PRESETS.indexOfFirst { it.id == savedPreset.id }.coerceAtLeast(0)
             setSelection(idx)
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                    val chosen = ApiKeyStore.VOICE_OPTIONS[pos].first
-                    ApiKeyStore.setVoiceName(this@MainActivity, chosen)
+                    val chosen = ApiKeyStore.VOICE_PRESETS[pos].id
+                    ApiKeyStore.setVoicePresetId(this@MainActivity, chosen)
                 }
 
                 override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -329,20 +329,21 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
         }
 
-        val pasteKeyBtn = makeActionButton("Paste Gemini Key", "#0F172A", "#FFFFFF") {
+        val pasteKeyBtn = makeActionButton("Paste OpenAI / Gemini Key", "#0F172A", "#FFFFFF") {
             val clip = readClipboardText()?.trim().orEmpty()
             if (clip.length >= 20 && !clip.contains(' ') && !clip.contains('\n')) {
                 ApiKeyStore.saveApiKey(this, clip)
                 manualKeyRow.visibility = View.GONE
                 refreshKeyStatus()
-                Toast.makeText(this, "Gemini key saved on phone", Toast.LENGTH_SHORT).show()
+                val prov = if (clip.startsWith("sk-")) "OpenAI" else "Gemini"
+                Toast.makeText(this, "$prov key saved on phone", Toast.LENGTH_SHORT).show()
             } else {
                 manualKeyRow.visibility = View.VISIBLE
                 manualKeyBox.requestFocus()
-                Toast.makeText(this, "Copy your Gemini key first or paste below", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Copy your OpenAI or Gemini key first, or paste below", Toast.LENGTH_SHORT).show()
             }
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply {
                 marginEnd = dp(6)
             }
         }
@@ -354,7 +355,7 @@ class MainActivity : AppCompatActivity() {
                 title = "Voice Check"
             )
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f)
         }
 
         keyButtonsRow.addView(pasteKeyBtn)
@@ -367,7 +368,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         manualKeyBox = EditText(this).apply {
-            hint = "Paste Gemini API key"
+            hint = "Paste OpenAI (sk-...) or Gemini key"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             textSize = 13.5f
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -528,12 +529,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshKeyStatus() {
-        if (ApiKeyStore.hasApiKey(this)) {
-            keyStatusText.text = "Studio AI Voice: Active (key saved privately on device, 55-day cloud storage disabled)"
-            keyStatusText.setTextColor(Color.parseColor("#15803D"))
-        } else {
-            keyStatusText.text = "Studio AI Voice: Paste your Gemini key once for realistic male studio voice (currently using phone voice)"
-            keyStatusText.setTextColor(Color.parseColor("#B45309"))
+        when (ApiKeyStore.getActiveProvider(this)) {
+            ApiKeyStore.Provider.OPENAI -> {
+                keyStatusText.text = "Studio AI Voice: OpenAI Active (key saved privately on device)"
+                keyStatusText.setTextColor(Color.parseColor("#15803D"))
+            }
+            ApiKeyStore.Provider.GEMINI -> {
+                keyStatusText.text = "Studio AI Voice: Gemini Active (key saved privately on device, 55-day storage off)"
+                keyStatusText.setTextColor(Color.parseColor("#15803D"))
+            }
+            ApiKeyStore.Provider.NONE -> {
+                keyStatusText.text = "Studio AI Voice: Paste your OpenAI (sk-...) or Gemini key once for realistic male voice"
+                keyStatusText.setTextColor(Color.parseColor("#B45309"))
+            }
         }
     }
 

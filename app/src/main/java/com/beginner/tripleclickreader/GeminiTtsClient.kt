@@ -13,8 +13,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 object GeminiTtsClient {
 
-    private const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions"
-    private const val MODEL_ID = "gemini-3.8-flash-lite-tts"
+    private const val GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions"
+    private const val GEMINI_MODEL_ID = "gemini-3.8-flash-lite-tts"
+
+    private const val OPENAI_ENDPOINT = "https://api.openai.com/v1/audio/speech"
+    private const val OPENAI_PRIMARY_MODEL = "gpt-4o-mini-tts"
+    private const val OPENAI_FALLBACK_MODEL = "tts-1"
+
     const val SAMPLE_RATE_HZ = 24000
 
     private const val CONNECT_TIMEOUT_MS = 4500
@@ -23,21 +28,170 @@ object GeminiTtsClient {
     class TtsException(message: String, val httpCode: Int = -1) : Exception(message)
 
     /**
-     * Streams 24 kHz 16-bit signed little-endian mono PCM chunks via SSE (`stream: true`, `store: false`).
-     * Ensures every emitted ByteArray has an even byte count (2-byte PCM sample alignment).
+     * Auto-routes to OpenAI (`sk-...`) or Gemini (`AIza...`), streaming 24 kHz 16-bit signed little-endian
+     * mono PCM chunks immediately as bytes arrive over the network.
      */
     fun streamSpeechPcm(
         apiKey: String,
         text: String,
-        voiceName: String,
+        preset: ApiKeyStore.VoicePreset,
         cancelFlag: AtomicBoolean,
         onPcmBytes: (ByteArray) -> Unit
     ) {
         val cleanText = TextCleaner.sanitizeForSpeech(text)
         if (cleanText.isBlank()) return
 
-        val payload = buildRequestPayload(cleanText, voiceName, stream = true)
-        val conn = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
+        when (ApiKeyStore.detectProvider(apiKey)) {
+            ApiKeyStore.Provider.OPENAI -> streamOpenAiPcm(apiKey, cleanText, preset.openAiVoice.ifBlank { "onyx" }, cancelFlag, onPcmBytes)
+            ApiKeyStore.Provider.GEMINI -> streamGeminiPcm(apiKey, cleanText, preset.geminiVoice.ifBlank { "Orus" }, cancelFlag, onPcmBytes)
+            ApiKeyStore.Provider.NONE -> throw TtsException("No API key configured", 401)
+        }
+    }
+
+    fun prefetchSpeechPcm(
+        apiKey: String,
+        text: String,
+        preset: ApiKeyStore.VoicePreset,
+        cancelFlag: AtomicBoolean
+    ): ByteArray {
+        val out = ByteArrayOutputStream(96 * 1024)
+        streamSpeechPcm(apiKey, text, preset, cancelFlag) { bytes ->
+            out.write(bytes)
+        }
+        return out.toByteArray()
+    }
+
+    private fun streamOpenAiPcm(
+        apiKey: String,
+        cleanText: String,
+        openAiVoice: String,
+        cancelFlag: AtomicBoolean,
+        onPcmBytes: (ByteArray) -> Unit
+    ) {
+        try {
+            streamOpenAiWithModel(
+                apiKey = apiKey,
+                model = OPENAI_PRIMARY_MODEL,
+                cleanText = cleanText,
+                voice = openAiVoice,
+                includeInstructions = true,
+                cancelFlag = cancelFlag,
+                onPcmBytes = onPcmBytes
+            )
+        } catch (e: TtsException) {
+            // If project restricts gpt-4o-mini-tts or voice ballad on legacy tts-1, retry seamlessly with tts-1
+            if (!cancelFlag.get() && (e.httpCode == 400 || e.httpCode == 403 || e.httpCode == 404)) {
+                val safeVoice = if (openAiVoice in listOf("onyx", "echo", "fable", "alloy", "nova", "shimmer", "ash")) {
+                    openAiVoice
+                } else {
+                    "onyx"
+                }
+                streamOpenAiWithModel(
+                    apiKey = apiKey,
+                    model = OPENAI_FALLBACK_MODEL,
+                    cleanText = cleanText,
+                    voice = safeVoice,
+                    includeInstructions = false,
+                    cancelFlag = cancelFlag,
+                    onPcmBytes = onPcmBytes
+                )
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun streamOpenAiWithModel(
+        apiKey: String,
+        model: String,
+        cleanText: String,
+        voice: String,
+        includeInstructions: Boolean,
+        cancelFlag: AtomicBoolean,
+        onPcmBytes: (ByteArray) -> Unit
+    ) {
+        val bodyObj = JSONObject()
+            .put("model", model)
+            .put("input", cleanText)
+            .put("voice", voice)
+            .put("response_format", "pcm")
+        if (includeInstructions) {
+            bodyObj.put("instructions", "Speak naturally like a clear, conversational human male briefing.")
+        }
+
+        val conn = (URL(OPENAI_ENDPOINT).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            doOutput = true
+            doInput = true
+            useCaches = false
+            setRequestProperty("Authorization", "Bearer $apiKey")
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+
+        try {
+            conn.outputStream.use { out ->
+                out.write(bodyObj.toString().toByteArray(StandardCharsets.UTF_8))
+                out.flush()
+            }
+
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw TtsException("OpenAI voice HTTP $code", code)
+            }
+
+            var carryByte: Byte? = null
+            var emittedAny = false
+            val readBuf = ByteArray(4096)
+
+            conn.inputStream.use { ins ->
+                while (!cancelFlag.get()) {
+                    val n = ins.read(readBuf)
+                    if (n < 0) break
+                    if (n == 0) continue
+
+                    val slice = readBuf.copyOf(n)
+                    val combined = if (carryByte != null) {
+                        ByteArray(slice.size + 1).also {
+                            it[0] = carryByte!!
+                            System.arraycopy(slice, 0, it, 1, slice.size)
+                        }
+                    } else {
+                        slice
+                    }
+
+                    val alignedLen = combined.size and 1.inv()
+                    carryByte = if (combined.size % 2 != 0) combined[combined.size - 1] else null
+
+                    if (alignedLen > 0) {
+                        val aligned = if (alignedLen == combined.size) combined else combined.copyOf(alignedLen)
+                        emittedAny = true
+                        onPcmBytes(aligned)
+                    }
+                }
+            }
+
+            if (!emittedAny && !cancelFlag.get()) {
+                throw TtsException("Empty audio response from OpenAI")
+            }
+        } finally {
+            try {
+                conn.disconnect()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun streamGeminiPcm(
+        apiKey: String,
+        cleanText: String,
+        voiceName: String,
+        cancelFlag: AtomicBoolean,
+        onPcmBytes: (ByteArray) -> Unit
+    ) {
+        val payload = buildGeminiPayload(cleanText, voiceName, stream = true)
+        val conn = (URL(GEMINI_ENDPOINT).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
@@ -57,7 +211,7 @@ object GeminiTtsClient {
 
             val code = conn.responseCode
             if (code !in 200..299) {
-                throw TtsException("Cloud voice HTTP $code", code)
+                throw TtsException("Gemini voice HTTP $code", code)
             }
 
             var carryByte: Byte? = null
@@ -78,11 +232,7 @@ object GeminiTtsClient {
                 carryByte = if (combined.size % 2 != 0) combined[combined.size - 1] else null
 
                 if (alignedLen > 0) {
-                    val aligned = if (alignedLen == combined.size) {
-                        combined
-                    } else {
-                        combined.copyOf(alignedLen)
-                    }
+                    val aligned = if (alignedLen == combined.size) combined else combined.copyOf(alignedLen)
                     emittedAny = true
                     onPcmBytes(aligned)
                 }
@@ -96,8 +246,7 @@ object GeminiTtsClient {
                     if (trimmed.startsWith("data:")) {
                         val jsonPart = trimmed.removePrefix("data:").trim()
                         if (jsonPart.isNotEmpty() && jsonPart != "[DONE]") {
-                            // Try immediate parse; if multi-line SSE data, accumulate until blank line
-                            val extracted = tryExtractAudioBase64(jsonPart)
+                            val extracted = tryExtractGeminiAudioBase64(jsonPart)
                             if (extracted != null) {
                                 dataBuffer.clear()
                                 val decoded = Base64.decode(extracted, Base64.DEFAULT)
@@ -107,15 +256,14 @@ object GeminiTtsClient {
                             }
                         }
                     } else if (trimmed.isEmpty() && dataBuffer.isNotEmpty()) {
-                        val extracted = tryExtractAudioBase64(dataBuffer.toString())
+                        val extracted = tryExtractGeminiAudioBase64(dataBuffer.toString())
                         dataBuffer.clear()
                         if (extracted != null) {
                             val decoded = Base64.decode(extracted, Base64.DEFAULT)
                             emitAligned(decoded)
                         }
                     } else if (trimmed.startsWith("{") && !emittedAny) {
-                        // Fallback if endpoint returned a single unary JSON object
-                        val extracted = tryExtractAudioBase64(trimmed)
+                        val extracted = tryExtractGeminiAudioBase64(trimmed)
                         if (extracted != null) {
                             val decoded = Base64.decode(extracted, Base64.DEFAULT)
                             emitAligned(stripWavHeaderIfPresent(decoded))
@@ -125,7 +273,7 @@ object GeminiTtsClient {
             }
 
             if (!emittedAny && !cancelFlag.get()) {
-                throw TtsException("Empty audio response from cloud voice")
+                throw TtsException("Empty audio response from Gemini")
             }
         } finally {
             try {
@@ -135,23 +283,7 @@ object GeminiTtsClient {
         }
     }
 
-    /**
-     * Prefetches a full chunk of 24 kHz 16-bit mono PCM into memory for zero-gap transition to the next chunk.
-     */
-    fun prefetchSpeechPcm(
-        apiKey: String,
-        text: String,
-        voiceName: String,
-        cancelFlag: AtomicBoolean
-    ): ByteArray {
-        val out = ByteArrayOutputStream(96 * 1024)
-        streamSpeechPcm(apiKey, text, voiceName, cancelFlag) { bytes ->
-            out.write(bytes)
-        }
-        return out.toByteArray()
-    }
-
-    private fun buildRequestPayload(text: String, voiceName: String, stream: Boolean): String {
+    private fun buildGeminiPayload(text: String, voiceName: String, stream: Boolean): String {
         val textItem = JSONObject()
             .put("type", "text")
             .put("text", text)
@@ -181,8 +313,8 @@ object GeminiTtsClient {
             .put("speech_config", speechConfig)
 
         return JSONObject()
-            .put("model", MODEL_ID)
-            .put("store", false) // Never retain user private business docs for 55 days
+            .put("model", GEMINI_MODEL_ID)
+            .put("store", false)
             .put("stream", stream)
             .put("input", JSONArray().put(userInput))
             .put("response_format", responseFormat)
@@ -190,7 +322,7 @@ object GeminiTtsClient {
             .toString()
     }
 
-    private fun tryExtractAudioBase64(jsonStr: String): String? {
+    private fun tryExtractGeminiAudioBase64(jsonStr: String): String? {
         return try {
             val obj = JSONObject(jsonStr)
             val delta = obj.optJSONObject("delta")

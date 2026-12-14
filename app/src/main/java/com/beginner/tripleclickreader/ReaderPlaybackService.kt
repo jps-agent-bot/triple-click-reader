@@ -335,7 +335,7 @@ class ReaderPlaybackService : Service() {
         isPaused = false
 
         val speed = ApiKeyStore.getSpeechRate(this)
-        val voice = ApiKeyStore.getVoiceName(this)
+        val voice = ApiKeyStore.getVoicePreset(this).label.substringBefore(" (")
 
         ReaderState.update {
             ReaderState.Snapshot(
@@ -463,8 +463,14 @@ class ReaderPlaybackService : Service() {
                 if (cancelFlag.get() || sessionGeneration.get() != gen) break
 
                 val apiKey = ApiKeyStore.getApiKey(this)
-                val selectedVoice = ApiKeyStore.getVoiceName(this)
-                val preferCloud = apiKey.isNotBlank() && selectedVoice != "OFFLINE"
+                val provider = ApiKeyStore.detectProvider(apiKey)
+                val selectedPreset = ApiKeyStore.getVoicePreset(this)
+                val preferCloud = provider != ApiKeyStore.Provider.NONE && selectedPreset.id != "OFFLINE"
+                val activeVoiceLabel = when {
+                    !preferCloud -> "Phone Voice"
+                    provider == ApiKeyStore.Provider.OPENAI -> "OpenAI (${selectedPreset.openAiVoice})"
+                    else -> "Gemini (${selectedPreset.geminiVoice})"
+                }
 
                 ReaderState.update {
                     ReaderState.Snapshot(
@@ -475,8 +481,8 @@ class ReaderPlaybackService : Service() {
                         totalChunks = total,
                         currentPreview = chunkText.take(140),
                         speed = ApiKeyStore.getSpeechRate(this),
-                        voiceLabel = if (preferCloud) selectedVoice else "Phone Voice",
-                        statusNote = if (preferCloud) "" else if (apiKey.isBlank()) "Using phone voice (paste Gemini key for studio male voice)" else "Offline phone voice"
+                        voiceLabel = activeVoiceLabel,
+                        statusNote = if (preferCloud) "" else if (apiKey.isBlank()) "Using phone voice (paste OpenAI or Gemini key for studio male voice)" else "Offline phone voice"
                     )
                 }
                 refreshNotification()
@@ -507,20 +513,20 @@ class ReaderPlaybackService : Service() {
                         if (nextChunkText != null && !cancelFlag.get()) {
                             prefetchedIdx = nextIdx
                             prefetchFuture = prefetchExecutor.submit(Callable {
-                                GeminiTtsClient.prefetchSpeechPcm(apiKey, nextChunkText, selectedVoice, cancelFlag)
+                                GeminiTtsClient.prefetchSpeechPcm(apiKey, nextChunkText, selectedPreset, cancelFlag)
                             })
                         }
 
                         if (preloadedBytes != null && preloadedBytes.isNotEmpty()) {
                             playPcmBuffer(preloadedBytes, cancelFlag, gen)
                         } else {
-                            playStreamingCloudChunk(apiKey, chunkText, selectedVoice, cancelFlag, gen)
+                            playStreamingCloudChunk(apiKey, chunkText, selectedPreset, cancelFlag, gen)
                         }
                         cloudSucceeded = true
                     } catch (e: GeminiTtsClient.TtsException) {
                         if (cancelFlag.get() || sessionGeneration.get() != gen) break
                         val note = if (e.httpCode == 400 || e.httpCode == 401 || e.httpCode == 403) {
-                            "Check Gemini key (HTTP ${e.httpCode}) - switched to phone voice"
+                            "Check API key (HTTP ${e.httpCode}) - switched to phone voice"
                         } else {
                             "Signal drop - switched to phone voice"
                         }
@@ -554,7 +560,7 @@ class ReaderPlaybackService : Service() {
     private fun playStreamingCloudChunk(
         apiKey: String,
         chunkText: String,
-        voiceName: String,
+        preset: ApiKeyStore.VoicePreset,
         cancelFlag: AtomicBoolean,
         gen: Long
     ) {
@@ -565,7 +571,7 @@ class ReaderPlaybackService : Service() {
             if (!isPaused) {
                 track.play()
             }
-            GeminiTtsClient.streamSpeechPcm(apiKey, chunkText, voiceName, cancelFlag) { pcm ->
+            GeminiTtsClient.streamSpeechPcm(apiKey, chunkText, preset, cancelFlag) { pcm ->
                 writePcmRespectingPause(track, pcm, cancelFlag, gen)
             }
             drainTrackSmoothly(track, cancelFlag, gen)
@@ -844,7 +850,7 @@ class ReaderPlaybackService : Service() {
             currentSourceKind = ReaderState.SourceKind.NONE
         }
         val speed = ApiKeyStore.getSpeechRate(this)
-        val voice = ApiKeyStore.getVoiceName(this)
+        val voice = ApiKeyStore.getVoicePreset(this).label.substringBefore(" (")
         ReaderState.update { prev ->
             ReaderState.Snapshot(
                 mode = ReaderState.PlaybackMode.IDLE,
