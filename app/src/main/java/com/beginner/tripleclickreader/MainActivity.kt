@@ -152,7 +152,7 @@ class MainActivity : AppCompatActivity() {
         quickRow.addView(openFileBtn)
 
         val quickHint = TextView(this).apply {
-            text = "Zero-click shortcuts: Share any Drive/chat file to Briefing Reader, or highlight text in any app and tap Read Aloud."
+            text = "Zero-click shortcuts: Share any Drive/chat file to Briefing Reader, or highlight text in any app and tap ▶ Briefing (check the three-dot menu on the highlight bar)."
             textSize = 12.5f
             setTextColor(mutedColor)
             setPadding(0, dp(10), 0, 0)
@@ -550,7 +550,7 @@ class MainActivity : AppCompatActivity() {
         accessibilityStatusText.text = if (on) {
             "Status: ON — Floating mini-player appears over any app while playing."
         } else {
-            "Status: OFF — Sharing files, Paste & Read, and Highlight -> Read Aloud already work without this."
+            "Status: OFF — Sharing files, Paste & Read, and Highlight -> ▶ Briefing already work without this."
         }
     }
 

@@ -22,14 +22,14 @@ object GeminiTtsClient {
 
     const val SAMPLE_RATE_HZ = 24000
 
-    private const val CONNECT_TIMEOUT_MS = 4500
-    private const val READ_TIMEOUT_MS = 8500
+    private const val CONNECT_TIMEOUT_MS = 6500
+    private const val READ_TIMEOUT_MS = 12000
 
     class TtsException(message: String, val httpCode: Int = -1) : Exception(message)
 
     /**
      * Auto-routes to OpenAI (`sk-...`) or Gemini (`AIza...`), streaming 24 kHz 16-bit signed little-endian
-     * mono PCM chunks immediately as bytes arrive over the network.
+     * mono PCM chunks immediately as bytes arrive over the network. Retries once on transient mobile network blips.
      */
     fun streamSpeechPcm(
         apiKey: String,
@@ -41,6 +41,36 @@ object GeminiTtsClient {
         val cleanText = TextCleaner.sanitizeForSpeech(text)
         if (cleanText.isBlank()) return
 
+        var emittedAny = false
+        val wrappedSink: (ByteArray) -> Unit = { bytes ->
+            emittedAny = true
+            onPcmBytes(bytes)
+        }
+
+        try {
+            dispatchProviderStream(apiKey, cleanText, preset, cancelFlag, wrappedSink)
+        } catch (e: Exception) {
+            val isAuthError = e is TtsException && (e.httpCode == 401 || e.httpCode == 403)
+            if (!cancelFlag.get() && !emittedAny && !isAuthError) {
+                try {
+                    Thread.sleep(350)
+                } catch (_: InterruptedException) {
+                    throw e
+                }
+                dispatchProviderStream(apiKey, cleanText, preset, cancelFlag, wrappedSink)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun dispatchProviderStream(
+        apiKey: String,
+        cleanText: String,
+        preset: ApiKeyStore.VoicePreset,
+        cancelFlag: AtomicBoolean,
+        onPcmBytes: (ByteArray) -> Unit
+    ) {
         when (ApiKeyStore.detectProvider(apiKey)) {
             ApiKeyStore.Provider.OPENAI -> streamOpenAiPcm(apiKey, cleanText, preset.openAiVoice.ifBlank { "onyx" }, cancelFlag, onPcmBytes)
             ApiKeyStore.Provider.GEMINI -> streamGeminiPcm(apiKey, cleanText, preset.geminiVoice.ifBlank { "Orus" }, cancelFlag, onPcmBytes)

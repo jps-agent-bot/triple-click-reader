@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.widget.Toast
@@ -20,9 +22,12 @@ class QuickReadTrampolineActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleIncomingIntent(intent)
-        finish()
-        @Suppress("DEPRECATION")
-        overridePendingTransition(0, 0)
+        // Stay alive 250ms while ReaderPlaybackService promotes to foreground so OEMs never throttle initial network socket
+        Handler(Looper.getMainLooper()).postDelayed({
+            finish()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }, 250L)
     }
 
     private fun handleIncomingIntent(incoming: Intent?) {
